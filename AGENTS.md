@@ -202,3 +202,61 @@ Additional tensor/layout rules for this codebase:
 * Internal tensor-returning interfaces use an empty `sd::Tensor` to represent
   null, absent, or failure states. Do not add `std::optional<sd::Tensor<...>>`
   for internal APIs unless a distinct semantic state is truly required.
+
+---
+
+## Fork Maintenance & Upstream Sync (`sjseo298/stable-diffusion.cpp`)
+
+> Read [`ARCHITECTURE.md`](ARCHITECTURE.md) for the layer map, submodule requirements, and `llamacppselector` proxy integration contracts.
+
+### Fork Identity & Current Delta
+
+| Item | Value |
+|---|---|
+| Fork (`origin`) | `https://github.com/sjseo298/stable-diffusion.cpp.git` |
+| Upstream (`upstream`) | `https://github.com/leejet/stable-diffusion.cpp.git` |
+| Tracking branch | `master` (tracks `origin/master`, syncs from `upstream/master`) |
+| Architecture doc | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
+| Orchestrator | `llamacppselector` (`SDProvider` + `EngineUpdater.Component.stableDiffusion`) |
+
+- **Current fork delta vs `upstream/master`**: Clean tracking fork (`0` net code diff — an earlier experimental `/v1/chat/completions` extension was intentionally reverted in `b2e9e89`; only fork docs `ARCHITECTURE.md` and this section in `AGENTS.md` differ).
+- **Preservation rule**: If future fork patches are added, document them here and in `ARCHITECTURE.md` §4 and NEVER discard them during merges.
+- **Contracts with `llamacppselector` to verify on every sync**:
+  - `sd-server` HTTP endpoints: `GET /v1/models` (readiness probe), `POST /sdapi/v1/txt2img`, `POST /sdapi/v1/img2img`, `GET /sdapi/v1/progress`, `POST /sdapi/v1/interrupt`, `POST /sdcpp/v1/*`.
+  - Required git submodules: `ggml`, `thirdparty/libwebm`, `thirdparty/libwebp`.
+
+### Upstream Sync Procedure (Mandatory for Any Agent)
+
+1. **Fetch & Fast-Exit Check**:
+   ```sh
+   git status --short
+   git fetch upstream master
+   git rev-list --count HEAD..upstream/master
+   ```
+   If the count is `0` and `./build/bin/sd-cli --version && ./build/bin/sd-server --version` succeed for `HEAD`, stop immediately (fast-exit).
+2. **Inspect Fork Delta**:
+   ```sh
+   git log --oneline upstream/master..HEAD
+   git diff --stat upstream/master...HEAD
+   ```
+3. **Merge & Update Submodules**:
+   ```sh
+   git merge --no-edit upstream/master
+   git submodule update --init --recursive
+   ```
+   - `ARCHITECTURE.md` and this `Fork Maintenance & Upstream Sync` section in `AGENTS.md`: **Fork wins** (keep upstream `AGENTS.md` updates above the separator).
+   - All other upstream files: **Upstream wins** (unless future fork commits are listed in `git log upstream/master..HEAD`).
+   - Ensure zero conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) remain.
+4. **Mandatory Build (Apple Silicon Metal, WebUI Frontend Disabled)**:
+   ```sh
+   cmake -B build -DSD_METAL=ON -DSD_SERVER_BUILD_FRONTEND=OFF -DCMAKE_BUILD_TYPE=Release && \
+   cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+   ```
+   (`-DSD_SERVER_BUILD_FRONTEND=OFF` avoids requiring `pnpm`/Node while keeping all HTTP APIs enabled.)
+5. **Mandatory Smoke Test**:
+   ```sh
+   ./build/bin/sd-cli --version && ./build/bin/sd-server --version
+   ```
+6. **Git Commit & Push Policy**:
+   - Leave the merge cleanly committed on local `master`.
+   - **Do NOT run `git push`** when invoked by `llamacppselector`'s `EngineUpdater` (the host pushes to `origin/master` only after verifying its APFS binary snapshot smoke test). Only push manually when explicitly requested by the user.
