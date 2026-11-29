@@ -248,7 +248,8 @@ Additional tensor/layout rules for this codebase:
    - `ARCHITECTURE.md` and this `Fork Maintenance & Upstream Sync` section in `AGENTS.md`: **Fork wins** (keep upstream `AGENTS.md` updates above the separator).
    - All other upstream files: **Upstream wins** (unless future fork commits are listed in `git log upstream/master..HEAD`).
    - Ensure zero conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) remain.
-4. **Mandatory Build (Apple Silicon Metal, WebUI Frontend Disabled)**:
+4. **Mandatory Build — Ready-to-Use Binaries (Apple Silicon Metal, WebUI Frontend Disabled)**:
+   **Never finish a sync with only a git merge.** Always recompile and verify `build/bin/sd-cli` and `build/bin/sd-server` so the binaries are freshly built and ready to use for the new `HEAD`:
    ```sh
    cmake -B build -DSD_METAL=ON -DSD_SERVER_BUILD_FRONTEND=OFF -DCMAKE_BUILD_TYPE=Release && \
    cmake --build build --config Release -j$(sysctl -n hw.ncpu)
