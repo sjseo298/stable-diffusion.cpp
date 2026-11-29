@@ -242,8 +242,9 @@ Additional tensor/layout rules for this codebase:
 3. **Merge & Update Submodules**:
    ```sh
    git merge --no-edit upstream/master
-   git submodule update --init --recursive
+   git submodule update --init ggml thirdparty/libwebm thirdparty/libwebp
    ```
+   (Updating only these three submodules avoids cloning unused NVIDIA `thirdparty/cutlass` and disabled `examples/server/frontend`.)
    - `ARCHITECTURE.md` and this `Fork Maintenance & Upstream Sync` section in `AGENTS.md`: **Fork wins** (keep upstream `AGENTS.md` updates above the separator).
    - All other upstream files: **Upstream wins** (unless future fork commits are listed in `git log upstream/master..HEAD`).
    - Ensure zero conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) remain.
