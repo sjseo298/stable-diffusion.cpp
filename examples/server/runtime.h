@@ -9,6 +9,7 @@
 
 #include <json.hpp>
 #include "common/common.h"
+#include "common/dgl_model_sources.h"
 #include "common/resource_owners.hpp"
 #include "stable-diffusion.h"
 
@@ -24,12 +25,12 @@ struct SDSvrParams {
     int listen_port           = 1234;
     int max_pending_jobs      = 64;
     int completed_ttl_seconds = 600;
-    int weight_staging_ttl    = -1;
     int weight_residency_ttl  = -1;
     std::string serve_html_path;
     std::string dgl_dir = "dgl";
     bool media_view = true;
     std::vector<std::string> model_dirs;
+    DGLModelSourceOptions download;
     std::string output_dir;
     std::vector<std::string> api_keys;
     std::string api_key_file;
@@ -148,7 +149,6 @@ bool assign_output_options(VidGenJobRequest& request,
                            std::string output_format,
                            int output_compression,
                            std::string& error_message);
-std::string video_mime_type(const std::string& output_format);
 bool runtime_supports_generation_mode(const ServerRuntime& runtime, SDMode mode);
 bool has_current_model(const ServerRuntime& runtime);
 void configure_server_file_access(ServerModels& models, const SDSvrParams& params, const SDContextParams& config);

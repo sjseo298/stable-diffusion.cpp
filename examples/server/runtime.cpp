@@ -1,5 +1,7 @@
 #include "runtime.h"
 
+#include "common/media_io.h"
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -127,26 +129,18 @@ std::string normalize_output_format(std::string output_format) {
 }
 
 std::vector<std::string> supported_img_output_formats(bool allow_webp) {
-    std::vector<std::string> formats = {"png", "jpeg"};
-#ifdef SD_USE_WEBP
-    if (allow_webp) {
-        formats.push_back("webp");
-    }
-#else
-    (void)allow_webp;
-#endif
+    auto formats = media_output_formats("image");
+    if (!allow_webp)
+        formats.erase(std::remove(formats.begin(), formats.end(), "webp"), formats.end());
+    if (formats.empty())
+        return {"png", "jpeg"};
     return formats;
 }
 
 std::vector<std::string> supported_vid_output_formats() {
-    std::vector<std::string> formats;
-#ifdef SD_USE_WEBM
-    formats.push_back("webm");
-#endif
-#ifdef SD_USE_WEBP
-    formats.push_back("webp");
-#endif
-    formats.push_back("avi");
+    auto formats = media_output_formats("video");
+    if (formats.empty())
+        return {"avi"};
     return formats;
 }
 
@@ -198,40 +192,11 @@ bool assign_output_options(VidGenJobRequest& request,
     request.output_format      = normalize_output_format(std::move(output_format));
     request.output_compression = std::clamp(output_compression, 0, 100);
 
-    if (request.output_format == "avi") {
+    const auto formats = supported_vid_output_formats();
+    if (std::find(formats.begin(), formats.end(), request.output_format) != formats.end())
         return true;
-    }
-
-    if (request.output_format == "webm") {
-#ifdef SD_USE_WEBM
-        return true;
-#else
-        error_message = valid_vid_output_formats_message();
-        return false;
-#endif
-    }
-
-    if (request.output_format == "webp") {
-#ifdef SD_USE_WEBP
-        return true;
-#else
-        error_message = valid_vid_output_formats_message();
-        return false;
-#endif
-    }
-
     error_message = valid_vid_output_formats_message();
     return false;
-}
-
-std::string video_mime_type(const std::string& output_format) {
-    if (output_format == "webm") {
-        return "video/webm";
-    }
-    if (output_format == "webp") {
-        return "image/webp";
-    }
-    return "video/x-msvideo";
 }
 
 bool runtime_supports_generation_mode(const ServerRuntime& runtime, SDMode mode) {
@@ -331,11 +296,6 @@ ArgOptions SDSvrParams::get_options() {
 
     options.manual_options = {
         {"-h", "--help", "show this help message and exit", on_help_arg},
-        {"", "--weight-staging-ttl",
-         "idle seconds before releasing GPU staging copies of RAM weights (-1 disabled, 0 immediate; default: -1)",
-         [this](int argc, const char** argv, int index) {
-             return parse_weight_ttl(argc, argv, index, weight_staging_ttl);
-         }},
         {"", "--weight-residency-ttl",
          "idle seconds before unloading model components from RAM and VRAM (-1 disabled, 0 immediate; default: -1)",
          [this](int argc, const char** argv, int index) {
@@ -349,6 +309,7 @@ ArgOptions SDSvrParams::get_options() {
              return 1;
          }},
     };
+    download.add_options(options);
     add_log_options(options, log_level);
     return options;
 }
@@ -397,7 +358,6 @@ std::string SDSvrParams::to_string() const {
         << "  listen_port: \"" << listen_port << "\",\n"
         << "  max_pending_jobs: " << max_pending_jobs << ",\n"
         << "  completed_ttl_seconds: " << completed_ttl_seconds << ",\n"
-        << "  weight_staging_ttl: " << weight_staging_ttl << ",\n"
         << "  weight_residency_ttl: " << weight_residency_ttl << ",\n"
         << "  serve_html_path: \"" << serve_html_path << "\",\n"
         << "  dgl_dir: \"" << dgl_dir << "\",\n"

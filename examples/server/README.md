@@ -94,6 +94,8 @@ loading progress alongside sampling and output encoding.
 2. Open **Sample & Guidance** to set **Method**, **Scheduler**, **Steps**, and
    **CFG Scale** when the model guide specifies values different from the recipe
    defaults. Set the output dimensions in **Aspect Ratio & Resolution**.
+   For image generation, **Preset sigmas** displays the step count defined by
+   the preset. Select another scheduler to set your own step count.
 3. Supply inputs for the chosen task. Editing recipes use **Reference Images**;
    IP-Adapter uses **IP-Adapter Image**. For image-to-video, use video generation
    and upload a **Start Frame**; add an **End Frame** only for a compatible
@@ -183,6 +185,32 @@ the server with `--model-dir ../models --output-dir renders` and use
 Relative paths still resolve from the server's working directory. Absolute
 paths under the configured output directory also work. Writes outside that
 directory are denied.
+
+### DGL model downloads
+
+Start the server with `--autodl on` to fetch missing files declared by
+[`# model-source:`](../../docs/dgl.md#model-sources)
+when a DGL job runs. The default is `off`. Both the configured model roots
+and the download write policy must allow the target. The working directory
+is writable by default for downloads. Repeat `--allow-download-dir` to
+authorize extra roots, including the target of a linked model directory.
+
+```powershell
+.\bin\Release\sd-server.exe --model-dir ..\models --autodl on --allow-download-dir ..\models
+```
+
+```sh
+./bin/sd-server --model-dir ../models --autodl on --allow-download-dir ../models
+```
+
+Automatic downloads are available to requests authenticated with a server API
+key and to loopback requests that send a same-origin `Origin` header. The job
+reports download progress before loading models.
+The [download concurrency and proxy settings](../cli/README.md#automatic-dgl-model-downloads)
+also apply to the server.
+Set `HF_TOKEN` in the server process environment to authenticate downloads from
+Hugging Face. Jobs allowed to download can use the repository access granted
+by this token.
 
 ## Model management
 
@@ -504,17 +532,16 @@ Startup fails if an access option is missing its value, a list is empty
 
 | Option | Default | Memory released when idle |
 | --- | --- | --- |
-| `--weight-staging-ttl <seconds>` | `-1` | GPU staging copies of weights backed by RAM, including components placed on CPU by `--params-backend cpu` or auto-fit. The next request uploads the needed weights from RAM. |
 | `--weight-residency-ttl <seconds>` | `-1` | Cached model components, including RAM weights, GPU weights, staging copies, and component caches. The next request loads the needed components from their files. |
 
-Both options also clear idle reusable buffers on supported backends after
-releasing weights.
+The option also clears idle reusable buffers on supported backends after
+releasing weights. GPU copies of weights stored in RAM, on another GPU, or on
+disk are released when each component finishes, so they need no idle timer.
 
-For either option, `-1` disables release, `0` releases as soon as the shared
+`-1` disables release, `0` releases as soon as the shared
 context is idle, and a positive integer sets the idle time in seconds. The
 timer starts when the last job finishes. Running and queued generation or DGL
-jobs defer release. Status and progress requests do not reset the timer. If
-both deadlines are due, the server unloads the model components in one step.
+jobs defer release. Status and progress requests do not reset the timer.
 The configured model and the model catalog remain available after unloading.
 
 ### Logging
