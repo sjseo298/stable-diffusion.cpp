@@ -15,6 +15,7 @@ API and command-line option may change frequently.***
 
 ## 🔥Important News
 
+* **2026/12/10** 🚀 stable-diffusion.cpp adds **Day-0 support for [Ideogram 4.6 dev](./docs/models/ideogram4.md#ideogram-46-dev)**
 * **2026/11/11** 🚀 stable-diffusion.cpp adds **Day-0 support for MiniMax-H3-Image**
 * **2026/10/16** 🚀 stable-diffusion.cpp adds **Day-0 support for MOSS-Image-Base / MOSS-Image-SFT**
 * **2026/10/16** 🚀 stable-diffusion.cpp adds **Day-0 support for FLUX.3 Image Klein / Klein Base**
@@ -72,7 +73,7 @@ API and command-line option may change frequently.***
     - [Mage-Flow](./docs/models/mage_flow.md)
     - [SeFi-Image](./docs/models/sefi_image.md)
     - [HiDream-O1-Image](./docs/models/hidream_o1_image.md)
-    - [Ideogram4](./docs/models/ideogram4.md)
+    - [Ideogram 4](./docs/models/ideogram4.md) and [Ideogram 4.6 dev](./docs/models/ideogram4.md#ideogram-46-dev)
     - [LLaDA-Image](./docs/models/llada_image.md)
     - [Ming-Image Design](./docs/models/ming_image.md)
     - [PixArt](./docs/models/pixart.md)
@@ -88,7 +89,7 @@ API and command-line option may change frequently.***
     - [Fibo 2.0 Dev / Edit Turbo](./docs/models/fibo2.md#fibo-20-edit-turbo)
     - [MOSS-Image Edit](./docs/models/moss_image.md#moss-image-edit)
   - Video Models
-    - [Wan2.1/Wan2.2](./docs/models/wan.md)
+    - [Wan2.1/Wan2.2, including FastWan2.2 TI2V](./docs/models/wan.md)
     - [MiniMax-H3](./docs/models/minimax_h3.md)
     - [LTX-2.3/LTX-2.5](./docs/models/ltx2.md)
     - [HunyuanVideo 1.5](./docs/models/hunyuan_video.md)

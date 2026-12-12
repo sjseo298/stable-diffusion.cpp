@@ -39,6 +39,9 @@ namespace sd::api {
             execution.set("max_vram", settings.max_vram);
         if (settings.max_ram && *settings.max_ram)
             execution.set("max_ram", settings.max_ram);
+        if (settings.attn_type && *settings.attn_type &&
+            ((settings.flash_attn_mode && *settings.flash_attn_mode) || settings.flash_attn || settings.diffusion_flash_attn || settings.sage_attn))
+            LOG_WARN("attn_type is set; ignoring flash_attn_mode, flash_attn, diffusion_flash_attn and sage_attn");
         if (settings.rpc_servers && *settings.rpc_servers && !add_rpc_devices(settings.rpc_servers))
             throw dgl::Error(SD_STATUS_LOAD_FAILED, "cannot register RPC devices");
     }
@@ -230,6 +233,11 @@ namespace sd::api {
         if (status != SD_STATUS_OK)
             return status;
         context.check_cancelled();
+        const auto& sampling = context.model.definition(context).sampling;
+        if (sampling.default_sample_steps && !is_set(snapshot.get(), "sample.steps"))
+            config.image.sample_params.sample_steps = *sampling.default_sample_steps;
+        if (sampling.default_txt_cfg && !is_set(snapshot.get(), "sample.guidance.txt_cfg"))
+            config.image.sample_params.guidance.txt_cfg = *sampling.default_txt_cfg;
         const auto seed = resolved_seed(config.image.seed);
         auto result     = std::make_unique<sd_result_t>();
         for (int i = 0; i < config.image.batch_count; ++i) {

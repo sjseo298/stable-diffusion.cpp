@@ -55,6 +55,16 @@ namespace sd::dgl {
         return argument;
     }
 
+    static Argument attn_type_option() {
+        auto argument     = optional("attn_type", Kind::String, "auto");
+        argument.validate = [](const Value& value) {
+            const auto type = trim(value.scalar.get_ref<const std::string&>());
+            if (type != "auto" && type != "flash" && type != "sage" && type != "int8" && type != "i8" && type != "sol" && type != "spark" && type != "off")
+                throw std::runtime_error("attn_type expects auto, flash, sage, int8 (i8), sol, spark, or off");
+        };
+        return argument;
+    }
+
     static Operation configuration(std::vector<Argument> arguments) {
         OutputSignature output{Kind::Dict};
         for (const auto& argument : arguments)
@@ -146,7 +156,7 @@ namespace sd::dgl {
         registry["tensor::load"] = make_operation(
             {required("path", Kind::String)}, {Kind::Tensor}, execute_load_tensor);
         registry["tensor::save"] = make_operation(
-            {required("path", Kind::String), required("tensor", Kind::Tensor)}, {Kind::Void}, execute_save_tensor);
+            {required("path", Kind::String), required("tensor", Kind::Tensor)}, {Kind::String}, execute_save_tensor);
         registry["tensor::literal"] = make_operation(
             {dtype, shape, required("data", Kind::String)}, {Kind::Tensor}, execute_tensor_literal);
         registry["tensor::shape"] = make_operation(
@@ -269,7 +279,7 @@ namespace sd::dgl {
             {Kind::List, Kind::Tensor}, execute_load_images);
         registry["image::save"] = make_operation(
             {required("path", Kind::String), required("image", Kind::Tensor), integer("quality", 1, 100, 90), optional("metadata", Kind::String)},
-            {Kind::Void}, execute_save_image);
+            {Kind::String}, execute_save_image);
         registry["image::encode"] = make_operation(
             {required("image", Kind::Tensor), choice("format", {"png", "jpeg", "webp"}, "png"), integer("quality", 1, 100, 90),
              optional("metadata", Kind::String)},
@@ -330,7 +340,7 @@ namespace sd::dgl {
                 choice("audio_format", {"f32", "pcm16"}, "f32"),
                 optional("metadata", Kind::String),
             },
-            {Kind::Void},
+            {Kind::String},
             execute_save_video);
         registry["video::split_windows"] = make_operation(
             {required("frames", Kind::Tensor), integer("size", 1, 4097), integer("overlap", 0, 4096, 0)},
@@ -358,7 +368,7 @@ namespace sd::dgl {
                 required("audio", Kind::Dict),
                 choice("format", {"f32", "pcm16"}, "f32"),
             },
-            {Kind::Void},
+            {Kind::String},
             execute_save_audio);
     }
 
@@ -416,6 +426,7 @@ namespace sd::dgl {
             args.push_back(backend_option(name));
         for (const char* name : {"model_args", "tensor_type_rules"})
             args.push_back(optional(name, Kind::String, ""));
+        args.push_back(attn_type_option());
         args.push_back(operator_mode("flash_attn_mode"));
         args.push_back(operator_mode("conv_direct_mode"));
         args.push_back(optional("sage_attn", Kind::Boolean, false));
@@ -428,7 +439,7 @@ namespace sd::dgl {
         registry["load_lora"] = make_resource_operation({model_path("path")}, {Kind::Lora}, load_lora);
         OutputSignature output{Kind::Model};
         output.same_type_as    = "model";
-        auto mode              = choice("mode", {"auto", "immediately", "at_runtime"});
+        auto mode              = choice("mode", {"auto", "merge", "forward", "immediately", "at_runtime"});
         mode.required          = false;
         registry["apply_lora"] = make_operation(
             {required("model", Kind::Model), required("lora", Kind::Lora), optional("weight", Kind::Number, 1.0), std::move(mode)},
@@ -762,12 +773,8 @@ namespace sd::dgl {
         registry["media::supported_formats"] = make_operation(
             {}, {{Kind::Dict}, {{"image", {Kind::List, Kind::String}}, {"video", {Kind::List, Kind::String}}, {"audio", {Kind::List, Kind::String}}}},
             execute_media_supported_formats);
-        registry["media::read_metadata"] = make_operation(
-            {required("path", Kind::String), choice("format", {"text", "json"}, "text"), optional("raw", Kind::Boolean, false),
-             optional("brief", Kind::Boolean, false), optional("structural", Kind::Boolean, false)},
-            {Kind::String}, execute_read_metadata);
         registry["media::save"] = make_operation(
-            {required("path", Kind::String), required("media", Kind::Dict)}, {Kind::Void}, execute_save_media);
+            {required("path", Kind::String), required("media", Kind::Dict)}, {Kind::String}, execute_save_media);
         register_value_operations(registry);
         register_rng_operations(registry);
         register_tensor_operations(registry);

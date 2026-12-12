@@ -70,7 +70,7 @@ concurrency:
 
 jobs:
   ubuntu-latest-cmake:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Clone
@@ -140,7 +140,7 @@ jobs:
             sd-${{ env.BRANCH_NAME }}-${{ steps.commit.outputs.short }}-bin-${{ steps.system-info.outputs.OS_TYPE }}-${{ steps.system-info.outputs.OS_NAME }}-${{ steps.system-info.outputs.OS_VERSION }}-${{ steps.system-info.outputs.CPU_ARCH }}.zip
 
   ubuntu-latest-cmake-vulkan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Clone
@@ -355,7 +355,7 @@ jobs:
           mkdir build
           cd build
           cmake .. -DGGML_AVX2=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DSD_BUILD_SHARED_LIBS=ON \
-            -DSD_OPENSSL=ON -DSD_BUILD_BORINGSSL=ON
+            -DSD_METAL=ON -DSD_OPENSSL=ON -DSD_BUILD_BORINGSSL=ON
           cmake --build . --config Release
           for exe in bin/sd-cli bin/sd-server; do
             lipo "$exe" -verify_arch arm64 x86_64
@@ -441,12 +441,28 @@ jobs:
           method: "network"
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
 
+      - name: Install Windows ccache
+        if: matrix.build == 'cuda12'
+        shell: pwsh
+        run: &install-windows-ccache |
+          $package = 'ccache-4.13-windows-x86_64'
+          $archive = Join-Path $env:RUNNER_TEMP "$package.zip"
+          Invoke-WebRequest -Uri "https://github.com/ccache/ccache/releases/download/v4.13/$package.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP -Force
+
+          $ccacheDir = Join-Path $env:RUNNER_TEMP $package
+          $hash = (Get-FileHash -LiteralPath (Join-Path $ccacheDir 'ccache.exe') -Algorithm SHA256).Hash
+          if ($hash -ne '698c8dfe4eb133458411d0e655cbddc0a6ce819b42eafdb3f77a5862cdf6c852') {
+            throw 'SHA-256 mismatch for ccache.exe'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $ccacheDir
+
       - name: Cache CUDA compilation
         if: matrix.build == 'cuda12'
         uses: ggml-org/ccache-action@v1.2.21
         with:
           variant: ccache
-          install: binary
+          install: "no"
           key: windows-cuda-12.8.1-x64
           max-size: "2G"
 
@@ -568,9 +584,14 @@ jobs:
           path: C:\TheRock\build
           key: rocm-wheels-${{ env.ROCM_VERSION }}-${{ runner.os }}
 
+      - name: Install Windows ccache
+        shell: pwsh
+        run: *install-windows-ccache
+
       - name: ccache
         uses: ggml-org/ccache-action@v1.2.21
         with:
+          install: "no"
           key: windows-rocm-${{ env.ROCM_VERSION }}-x64
           evict-old-files: 1d
 
@@ -670,6 +691,8 @@ jobs:
       - name: Pack artifacts
         if: ${{ ( github.event_name == 'push' && github.ref == 'refs/heads/master' ) || github.event.inputs.create_release == 'true' }}
         run: |
+          Copy-Item ggml/LICENSE .\build\bin\ggml.txt
+          Copy-Item LICENSE .\build\bin\stable-diffusion.cpp.txt
           Copy-Item thirdparty/libwebm/LICENSE.TXT .\build\bin\libwebm.txt
           Copy-Item thirdparty/libwebp/COPYING .\build\bin\libwebp.txt
           Copy-Item .\build\boringssl.txt .\build\bin\
@@ -722,7 +745,7 @@ jobs:
       - name: Dependencies
         id: depends
         run: |
-          sudo apt install -y build-essential git cmake wget libssl-dev
+          sudo apt install -y build-essential git cmake wget libssl-dev patchelf
 
       - name: Free disk space
         run: |
@@ -808,6 +831,17 @@ jobs:
             -DSD_OPENSSL=ON -DOPENSSL_USE_STATIC_LIBS=TRUE -DCMAKE_REQUIRE_FIND_PACKAGE_OpenSSL=TRUE \
             -DSD_BUILD_SHARED_LIBS=ON
           cmake --build . --config Release
+
+      # The HIP link adds the build machine's pip-installed ROCm folders to RUNPATH,
+      # even with CMAKE_INSTALL_RPATH='$ORIGIN'. Those paths do not exist on a user's machine.
+      - name: Normalize RPATH for portable distribution
+        run: |
+          for f in build/bin/*; do
+            [ -f "$f" ] && ! [ -L "$f" ] || continue
+            if file "$f" | grep -q 'ELF'; then
+              patchelf --set-rpath '$ORIGIN' "$f"
+            fi
+          done
 
       - name: Get commit hash
         id: commit
