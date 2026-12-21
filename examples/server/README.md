@@ -202,6 +202,8 @@ in `var { ... }`. The assignment supplies the default value. The optional
 | `sampler` | A quoted sampling method name, such as `euler`. The form lists the server's sampling methods. |
 | `scheduler` | A quoted scheduler name, such as `discrete`. The form lists the server's schedulers. |
 | `image`, `video`, `audio` | A quoted media path, such as `input/dog.png`. The form lists matching files under `input/` and `assets/` and previews the selected file. |
+| `image`, `video`, `audio`, `model` with `"list": true` | A list of quoted paths, such as `["input/dog.png"]` or `[]`. Items can be added and removed; optional `min` and `max` limit the count. Set `pair` to a number list, such as LoRA strengths, to edit one value per item. |
+| `integer`, `number` with `"list": true` | A list of numbers named by another list's `pair`. `default` sets the value of a new item. |
 | `model` | A quoted model file path. The form lists the server's model files, filtered by optional `category`: one category such as `diffusion_models`, `text_encoders` or `vae`, or a list such as `["vae", "vae_approx"]`. |
 | `file` | A required `fn main` parameter named by the annotation's `name`. The uploaded file arrives as DGL `bytes`. Use optional `accept` to filter the file picker. |
 
@@ -229,9 +231,10 @@ form displays outputs in annotation order. Click an image to enlarge it.
   file path. The form previews that file the same way the **Script** view
   previews media paths, so it supports the same output folders and image,
   video and AVI formats. When the variable is also a text input, the form
-  previews the path submitted with the run. For an image output, set
-  `compare` to a `file` input or a path variable to compare the result with
-  that image using a slider. If `main` returns a string field with the
+  previews the path submitted with the run. For an image or video output, set
+  `compare` to an input or a path variable to compare the result with that
+  image or video using a slider. Video comparisons play both videos on the
+  result's timeline and audio. If `main` returns a string field with the
   variable's name, the form previews that path instead. Set `result` to read a
   differently named field. Return the saved path this way when the file name
   uses a [numbered output path](../../docs/dgl.md#numbered-output-paths).
@@ -322,12 +325,24 @@ directory are denied.
 
 ### DGL model downloads
 
-Start the server with `--autodl on` to fetch missing files declared by
-[`# model-source:`](../../docs/dgl.md#model-sources)
-when a DGL job runs. The default is `off`. Both the configured model roots
-and the download write policy must allow the target. The working directory
-is writable by default for downloads. Repeat `--allow-download-dir` to
-authorize extra roots, including the target of a linked model directory.
+When a script declares its model files with
+[`# model-source:`](../../docs/dgl.md#model-sources), the DGL editor lists
+the declared files that are missing and the script still uses. Choose
+**Download** for one file or **Download all** to fetch them in the background.
+You can start more downloads while one runs. They wait their turn, and the panel
+marks their files as **Queued**. Each download shows its progress and a button to
+cancel it or remove it from the queue. The panel disappears once the files are
+present. After a page reload, the panel resumes showing running downloads. Downloads run separately from generation jobs. A declaration
+without `sha256` shows a link instead, so that you can download the file yourself.
+In form view, the panel also lists model inputs whose file is neither in the
+server's model list nor declared by `# model-source:`.
+
+Start the server with `--autodl on` to also fetch missing declared files
+automatically when a DGL job runs. The default is `off`, and the download
+button works either way. A download target must be inside a configured model
+directory: `--model-dir`, which defaults to `models`, `--lora-model-dir` or
+`--hires-upscalers-dir`. These directories accept downloads by default,
+including a linked model directory, which resolves to its target.
 
 ```powershell
 .\build\bin\Release\sd-server.exe --model-dir models --autodl on
@@ -337,9 +352,11 @@ authorize extra roots, including the target of a linked model directory.
 ./build/bin/sd-server --model-dir models --autodl on
 ```
 
-Automatic downloads are available to requests authenticated with a server API
-key and to loopback requests that send a same-origin `Origin` header. The job
-reports download progress before loading models.
+Downloads are available to requests authenticated with a server API key and to
+loopback requests that send a same-origin `Origin` header. Other clients see
+the missing files but cannot start a download. With `--autodl on`, the job
+reports download progress before loading models. See the
+[model file download endpoints](api.md#model-file-downloads).
 The [download concurrency and proxy settings](../cli/README.md#automatic-dgl-model-downloads)
 also apply to the server.
 Set `HF_TOKEN` in the server process environment to authenticate downloads from
@@ -366,8 +383,8 @@ SD WebUI model directory. Run these examples from the build directory:
 ```
 
 With no `--model-dir`, the server uses `./models`. Explicit roots replace that
-default and are scanned in argument order. Duplicate canonical roots and file
-paths are scanned once. Every root can contain a `recipes/` directory.
+default and are scanned in argument order. Duplicate canonical roots are scanned
+once, and a file is listed once per category. Every root can contain a `recipes/` directory.
 Directory names are matched case-insensitively on all platforms:
 
 | Category | Directory names |
@@ -375,6 +392,7 @@ Directory names are matched case-insensitively on all platforms:
 | Checkpoints | `checkpoints`, `Stable-diffusion` |
 | VAE | `vae`, `VAE` |
 | LoRA | `loras`, `Lora` |
+| Text encoders | `text_encoders`, `clip` |
 | ControlNet | `controlnet`, `ControlNet` |
 
 Other categories keep their existing directory names. Classification uses only
@@ -505,7 +523,17 @@ For example, run this Z-Image Turbo configuration from the build directory:
 `-v` enables verbose logging, and `--cfg-scale 1.0` sets the default CFG scale.
 
 The model specified on the command line is the initial model for API clients.
-Its components load when needed. The UI offers **Current server model** with
+By default, the server checks the model family before listening and loads
+components on demand. Add `--eager-load` to load the startup model's components
+before opening the listening socket. A loading error stops startup. This lets
+gateways wait for startup loading to finish by polling `/sdcpp/v1/capabilities`.
+Allow enough time for a cold start in the gateway's timeout.
+
+Preloading skips inference and respects the [memory budgets](../../docs/guides/backend.md).
+Weights that do not fit can still load on first use. Without `--model` or
+`--diffusion-model`, the server starts without preloading a model.
+
+The UI offers **Current server model** with
 generation defaults and controls for the active configuration. Generating with
 a catalog recipe makes that selection the current model.
 

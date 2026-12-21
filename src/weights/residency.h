@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -72,6 +73,8 @@ namespace sd::weights {
         // Weight state is read here and changed only through Residency.
         const WeightStore& store() const { return store_; }
         SegmentPrefetch& prefetch() { return prefetcher_; }
+        void set_model_prefetch(size_t current, uint64_t resource = 0, size_t phase = SIZE_MAX, bool decode = false);
+        void prefetch_next_model();
 
         // Resources whose loaders may retain device mappings.
         void add_resource(const Resource& resource) { resources_.push_back(&resource); }
@@ -81,7 +84,10 @@ namespace sd::weights {
         void set_split_devices(ggml_backend_buffer_type_t type, const std::vector<std::pair<ggml_backend_t, size_t>>& devices) {
             split_buffer_devices_[type] = devices;
         }
-        void set_weight_use_priorities(std::map<std::string, size_t> priorities) { planned_next_use_ = std::move(priorities); }
+        void set_weight_use_priorities(std::map<std::string, size_t> priorities) {
+            planned_next_use_ = std::move(priorities);
+            ++pin_epoch_;
+        }
         void set_runtime_memory(std::weak_ptr<RuntimeMemory> memory) { runtime_memory_ = std::move(memory); }
         // A graph runs; sources and LoRA configuration cannot change.
         bool executing() const { return !runtime_owners_.empty(); }
@@ -113,8 +119,10 @@ namespace sd::weights {
         // Snapshot only. The caller still needs prepare() to acquire leases.
         bool weights_ready(const std::vector<ggml_tensor*>& tensors) const;
         // Loads, stages and merges the weights; on success the caller holds their leases.
-        AllocStatus prepare(const std::vector<ggml_tensor*>& tensors);
+        AllocStatus prepare(const std::vector<ggml_tensor*>& tensors, bool prefetch_upload = false);
         void release(const std::vector<ggml_tensor*>& tensors);
+        bool release_after(const std::vector<ggml_tensor*>& tensors, ggml_backend_t backend,
+                           const std::shared_ptr<ggml_backend_event>& event);
         void evict_session_copies(const std::vector<ggml_tensor*>& tensors);
         bool assign_compute_backend(const std::vector<ggml_tensor*>& tensors, ggml_backend_t compute_backend);
         ggml_tensor* resolve_param_tensor(ggml_tensor* tensor) const;
@@ -191,9 +199,13 @@ namespace sd::weights {
         using MergeFn = std::function<bool(const std::vector<TensorState*>&, bool& capacity_failure, std::string& capacity_error)>;
 
         PrefetchPlan plan_prefetch(const std::vector<ggml_tensor*>& tensors, bool files_only) const override;
+        std::vector<PrefetchCandidate> prefetch_candidates(const std::vector<TensorState*>& states, bool files_only, bool model) const;
         PrefetchPublication file_publication(const TensorState& state) const;
+        static bool use_streaming_prefetch(ggml_backend_t backend);
         bool admit_host(size_t bytes, size_t device_commit, const std::vector<TensorState*>* protected_states) override;
         bool admit_device(const DeviceAdmission& device) override;
+        void pin_host(const TensorState& state, ggml_backend_buffer_t buffer, HostPin& pin) override;
+        size_t reclaim_pins(const TensorState& state, size_t bytes);
         bool still_current(const TensorState& state, const PrefetchExpectation& expected) const override;
         void protect_prefetched_states(std::unordered_set<TensorState*>& states) const;
 
@@ -264,9 +276,11 @@ namespace sd::weights {
         bool can_mmap_storage(const TensorState& state) const;
         size_t host_weight_bytes() const;
         // Executes the first RAM reclaim action the planner allows.
-        bool evict_host_weight_block(const std::unordered_set<TensorState*>& protected_states, const PriorityLimit* limit);
-        // reload: weights whose device reload size the plan needs, i.e. the request's weights.
-        Snapshot residency_snapshot(const Request& plan, ggml_backend_t backend) const;
+        bool evict_host_weight_block(const Request& request);
+        bool make_room_for_host_weights(size_t bytes, size_t& available);
+        using HostPins = std::unordered_map<uintptr_t, HostPin*>;
+        // With pins, the planner ranks only these registrations and leaves the RAM copies in place.
+        Snapshot residency_snapshot(const Request& plan, ggml_backend_t backend, const HostPins* pins = nullptr) const;
         bool fits_host_capacity(size_t pending, bool weight_allocation, size_t pending_device_commit, size_t& available) const;
         bool fits_host_capacity_after_prefetch_reclaim(size_t pending, bool weight_allocation, size_t pending_device_commit, size_t& available);
         bool ensure_host_capacity(size_t pending, const std::vector<TensorState*>& required_states, bool weight_allocation = true, size_t pending_device_commit = 0, HostCapacityPolicy policy = HostCapacityPolicy::Advisory, const PriorityLimit* limit = nullptr);
@@ -276,6 +290,7 @@ namespace sd::weights {
                                          bool recoverable);
         bool load_tensors(const std::vector<TensorState*>& states, const std::vector<TensorState*>& need_alloc);
         AllocStatus stage_tensors_to_compute_backend(const std::vector<TensorState*>& states);
+
         size_t compute_backend_alloc_size(const std::vector<TensorState*>& states,
                                           bool missing_only) const;
         size_t compute_backend_resident_bytes(ggml_backend_t compute_backend) const;
@@ -300,6 +315,7 @@ namespace sd::weights {
         // Resources other than the default one that share weights under each key.
         std::map<std::string, size_t> shared_weight_resources_;
         std::map<std::string, size_t> planned_next_use_;
+        uint64_t pin_epoch_ = 1;
         mutable MaxVramAssignment max_vram_;
         size_t max_ram_bytes_ = 0;
         std::string host_memory_error_;
@@ -311,6 +327,12 @@ namespace sd::weights {
         // A batched merge needs its completed copies until the full request is ready again.
         const std::unordered_set<TensorState*>* lora_batch_spills_ = nullptr;
         WeightPrefetcher prefetcher_{*this, store_};
+        struct ModelPrefetchTarget {
+            uint64_t resource = 0;
+            size_t phase = SIZE_MAX;
+            bool decode_only = false;
+        } prefetch_target_;
+        bool prefetch_upload_ = false;
         std::map<std::pair<uintptr_t, ggml_backend_t>, RuntimeResidency> runtime_residencies_;
         std::unordered_set<uintptr_t> runtime_owners_;
         mutable std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> host_backend_{nullptr, ggml_backend_free};

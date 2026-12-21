@@ -13,7 +13,10 @@ struct DeviceMemoryRequest;
 struct PrefetchBuffer;
 
 namespace sd::weights {
+    struct StagedBuffer;
+
     constexpr size_t MAX_WEIGHT_BLOCK_BYTES = 1024ULL * 1024ULL * 1024ULL;
+    constexpr size_t HOST_WEIGHT_BLOCK_BYTES = 512ULL * 1024 * 1024;
 
     enum class UploadPhase { BeforeCompute, AfterCompute };
     // How a prefetched copy becomes a residency copy once its segment runs.
@@ -33,6 +36,7 @@ namespace sd::weights {
         std::vector<Entry> entries;
         PrefetchPublication file_publication = PrefetchPublication::ReadAheadOnly;
         size_t file_scratch = 0;
+        bool reclaim_host = false;
         ggml_backend_buffer_type_t reusable_type = nullptr;
         size_t reusable_bytes = 0;
     };
@@ -46,7 +50,8 @@ namespace sd::weights {
         size_t reads = 1;
     };
 
-    PrefetchPlan plan_prefetch_batch(const std::vector<PrefetchCandidate>& candidates, size_t file_budget);
+    PrefetchPlan plan_prefetch_batch(const std::vector<PrefetchCandidate>& candidates, size_t file_budget,
+                                     size_t payload_limit = SIZE_MAX);
 
     struct PrefetchExpectation {
         PrefetchSource source;
@@ -68,7 +73,15 @@ namespace sd::weights {
         virtual PrefetchPlan plan_prefetch(const std::vector<ggml_tensor*>& tensors, bool files_only) const = 0;
         virtual bool admit_host(size_t bytes, size_t device_commit, const std::vector<TensorState*>* protected_states = nullptr) = 0;
         virtual bool admit_device(const DeviceAdmission& device) = 0;
+        virtual void pin_host(const TensorState& state, ggml_backend_buffer_t buffer, HostPin& pin) = 0;
         virtual bool still_current(const TensorState& state, const PrefetchExpectation& expected) const = 0;
+    };
+
+    struct ModelReadPlan {
+        size_t remaining;
+        // Share detached loaders so planning each batch doesn't copy the entire tensor catalog again.
+        DetachedReaders readers;
+        size_t queued = 0;
     };
 
     struct PrefetchResources {
@@ -76,6 +89,7 @@ namespace sd::weights {
         WeightTransfer& transfers;
         WeightTransfer& file_transfers;
         FileReadQueue& reader;
+        ModelReadPlan* model = nullptr;
     };
 
     // After enqueue, the reader releases reading_memory and submits File groups under upload_mutex_, reading only File entries.
@@ -88,17 +102,22 @@ namespace sd::weights {
         void read_ahead(PrefetchPolicy& policy, PrefetchResources resources, const PrefetchPlan& plan);
         std::vector<ggml_tensor*> file_uploads(const PrefetchPolicy& policy) const;
         void prepare_uploads(PrefetchPolicy& policy, PrefetchResources resources, const PrefetchPlan& plan, PrefetchBuffer& buffer, bool upload_file);
+        void defer_release(PrefetchReservations& reservations, ggml_backend_t backend, PrefetchBuffer& buffer);
         bool has_uploads() const { return !uploads_.empty(); }
         bool submit(WeightTransfer& uploader, UploadPhase phase);
-        void commit(WeightStore& store, const PrefetchPolicy& policy, uint64_t epoch);
+        void commit(WeightStore& store, const PrefetchPolicy& policy, uint64_t epoch, ggml_backend_t consumer = nullptr);
         bool promote_host(WeightStore& store, const PrefetchPolicy& policy);
         bool revoke_device(ggml_backend_t backend);
         void drop_host();
         bool drop_host_staging();
 
-        bool empty() const { return entries_.empty(); }
+        bool empty() const { return entries_.empty() && !deferred_release_; }
         bool has_file() const { return host_ != nullptr; }
         bool has_completed_host_read() const;
+        bool has_queued_host_read() const;
+        bool release_model_read(bool wait);
+        size_t ready_model_bytes() const;
+        bool consumed() const;
         bool has_host_staging() const;
         bool has_device(ggml_backend_t backend) const;
         // Device buffers revoke_device() releases, and how many device copies of each weight they hold.
@@ -133,6 +152,7 @@ namespace sd::weights {
         std::map<TensorState*, Entry> entries_;
         mutable std::mutex upload_mutex_;
         std::vector<std::unique_ptr<UploadGroup>> uploads_;
+        std::unique_ptr<StagedBuffer> deferred_release_;
         std::unique_ptr<HostBatch> host_;
     };
 }

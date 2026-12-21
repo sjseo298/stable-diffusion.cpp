@@ -528,7 +528,8 @@ ArgOptions SDContextParams::get_options() {
         {"",
          "--split-mode",
          "weight distribution for modules assigned multiple devices (--backend \"diffusion=cuda0&cuda1\"): "
-         "layer (whole transformer blocks per device, default) or row (matmul rows split across devices, CUDA only). "
+         "layer (whole transformer blocks per device, default) or row (matmul rows split across devices). "
+         "Row requires GGML split-buffer support. With bundled or current upstream GGML, CUDA falls back to layer. "
          "Accepts a single mode or per-module assignments, e.g. row or diffusion=row,te=layer",
          (int)',',
          &split_mode},
@@ -576,7 +577,7 @@ ArgOptions SDContextParams::get_options() {
          true, &disable_segmented_compute},
         {"",
          "--eager-load",
-         "read params at model-load time into the highest residency location with free capacity instead of on first use (defaults to false)",
+         "read weights at model load as capacity allows; sd-server loads the startup model before listening (defaults to false)",
          true, &eager_load},
         {"",
          "--force-sdxl-vae-conv-scale",
@@ -716,12 +717,12 @@ ArgOptions SDContextParams::get_options() {
          }},
         {"",
          "--attn-type",
-         "auto|flash|sage|int8|sol|spark|off (i8 is an alias of int8) or module assignments (default: auto), "
-         "e.g. auto,diffusion=sol,te=off. sage, int8, sol, and spark are diffusion-only and use flash attention "
+         "auto|flash|sage|sage1|sage2|sage2++|sage3|int8|sol|spark|off (i8 is an alias of int8) or module assignments (default: auto), "
+         "e.g. auto,diffusion=sol,te=off. All sage modes, int8, sol, and spark are diffusion-only and use flash attention "
          "for unsupported layers. Repeated options and their aliases merge in order",
          [this](int argc, const char** argv, int index) {
              if (++index >= argc || argv[index][0] == '\0') {
-                 LOG_ERROR("--attn-type requires auto, flash, sage, int8, sol, spark, off, or module assignments");
+                 LOG_ERROR("--attn-type requires auto, flash, sage, sage1, sage2, sage2++, sage3, int8, sol, spark, off, or module assignments");
                  return -1;
              }
              return append_attn_type("--attn-type", argv[index]) ? 1 : -1;

@@ -209,9 +209,9 @@ namespace MiniMaxH3 {
     };
 
     struct LowRankLinear : public UnaryBlock {
-        LowRankLinear(int64_t in_features, int64_t rank, int64_t out_features, bool force_prec_f32 = false, float scale = 1.f) {
-            blocks["down"] = std::make_shared<Linear>(in_features, rank, false, false, force_prec_f32, scale);
-            blocks["up"]   = std::make_shared<Linear>(rank, out_features, false, false, force_prec_f32, scale);
+        LowRankLinear(int64_t in_features, int64_t rank, int64_t out_features) {
+            blocks["down"] = std::make_shared<Linear>(in_features, rank, false);
+            blocks["up"]   = std::make_shared<Linear>(rank, out_features, false);
         }
 
         std::shared_ptr<Linear> part(const char* name) {
@@ -225,11 +225,11 @@ namespace MiniMaxH3 {
         }
     };
 
-    static std::shared_ptr<UnaryBlock> make_linear(int64_t in_features, int64_t out_features, int64_t rank, bool force_prec_f32 = false, float scale = 1.f) {
+    static std::shared_ptr<UnaryBlock> make_linear(int64_t in_features, int64_t out_features, int64_t rank) {
         if (rank > 0) {
-            return std::make_shared<LowRankLinear>(in_features, rank, out_features, force_prec_f32, scale);
+            return std::make_shared<LowRankLinear>(in_features, rank, out_features);
         }
-        return std::make_shared<Linear>(in_features, out_features, false, false, force_prec_f32, scale);
+        return std::make_shared<Linear>(in_features, out_features, false);
     }
 
     struct MLP : public UnaryBlock {
@@ -240,26 +240,24 @@ namespace MiniMaxH3 {
             int64_t fc1_rank = 0,
             int64_t fc2_rank = 0)
             : ffn_hidden_size(ffn_hidden_size) {
-            blocks["fc1"] = make_linear(hidden_size, ffn_hidden_size * 2, fc1_rank, true, 1.f / 128.f);
-            blocks["fc2"] = make_linear(ffn_hidden_size, hidden_size, fc2_rank, true, 1.f / 128.f);
+            blocks["fc1"] = make_linear(hidden_size, ffn_hidden_size * 2, fc1_rank);
+            blocks["fc2"] = make_linear(ffn_hidden_size, hidden_size, fc2_rank);
         }
 
         void init_params(ggml_context* ctx,
                          const String2TensorStorage& tensors = {},
                          const std::string prefix            = "") override {
-            // INT8 accumulates in INT32 and returns FP32, so it needs no FP16 overflow scaling.
-            auto set_scale = [&](const std::shared_ptr<GGMLBlock>& block, const std::string& name) {
-                auto linear = std::dynamic_pointer_cast<Linear>(block);
-                linear->set_scale(get_type(prefix + name + ".weight", tensors, GGML_TYPE_F32) == GGML_TYPE_I8
-                                      ? 1.f
-                                      : 1.f / 128.f);
+            // Block-quantized weights can also use FP16 GEMM and overflow on large activations.
+            auto set_scale = [&](const std::shared_ptr<Linear>& linear, const std::string& name) {
+                const auto type = get_type(prefix + name + ".weight", tensors, GGML_TYPE_F32);
+                linear->set_scale(type == GGML_TYPE_F16 || ggml_is_quantized(type) ? 1.f / 128.f : 1.f);
             };
             for (const std::string name : {"fc1", "fc2"}) {
                 if (auto low_rank = std::dynamic_pointer_cast<LowRankLinear>(blocks[name])) {
                     set_scale(low_rank->part("down"), name + ".down");
                     set_scale(low_rank->part("up"), name + ".up");
                 } else {
-                    set_scale(blocks[name], name);
+                    set_scale(std::dynamic_pointer_cast<Linear>(blocks[name]), name);
                 }
             }
         }
@@ -1098,7 +1096,7 @@ namespace MiniMaxH3 {
         std::vector<SequenceSegment> sequence_segments;
         TokenModulationSpan video_segment{};
         TokenModulationSpan audio_segment{};
-        // Distinct (t, r) rows of the modulation table; r == t for single-time checkpoints.
+        // (t, r) rows of the modulation table; r == t for single-time checkpoints.
         std::vector<float> timesteps;
         std::vector<float> endpoints;
     };
@@ -1118,17 +1116,6 @@ namespace MiniMaxH3 {
                 (static_cast<float>(i) * (ratio / count) + (1.f - ratio) * 0.5f) * 32.f;
         }
         return result;
-    }
-
-    static int find_or_add_timestep(PackedSequenceLayout* layout, float value, float endpoint) {
-        for (size_t i = 0; i < layout->timesteps.size(); ++i) {
-            if (layout->timesteps[i] == value && layout->endpoints[i] == endpoint) {
-                return static_cast<int>(i);
-            }
-        }
-        layout->timesteps.push_back(value);
-        layout->endpoints.push_back(endpoint);
-        return static_cast<int>(layout->timesteps.size() - 1);
     }
 
     static PackedSequenceLayout build_layout(int64_t text_len,
@@ -1162,13 +1149,16 @@ namespace MiniMaxH3 {
         }
         layout.sequence_segments.push_back({0, text_len, SequenceKind::TEXT});
 
+        // Keep the modulation shape stable even when schedules coincide or references are absent.
+        constexpr int video_time_row           = 0;
+        constexpr int audio_time_row           = 1;
+        constexpr int condition_time_row       = 2;
+        constexpr int audio_condition_time_row = 3;
         // Conditions stay at their own noise level, so their endpoint equals their timestep.
-        float condition_t            = std::max(video_t, VISUAL_COND_TIMESTEP);
-        float audio_condition_t      = std::max(audio_timestep, 1.f);
-        int video_time_row           = find_or_add_timestep(&layout, video_t, video_r);
-        int audio_time_row           = find_or_add_timestep(&layout, audio_timestep, audio_r);
-        int condition_time_row       = find_or_add_timestep(&layout, condition_t, condition_t);
-        int audio_condition_time_row = find_or_add_timestep(&layout, audio_condition_t, audio_condition_t);
+        const float condition_t       = std::max(video_t, VISUAL_COND_TIMESTEP);
+        const float audio_condition_t = std::max(audio_timestep, 1.f);
+        layout.timesteps              = {video_t, audio_timestep, condition_t, audio_condition_t};
+        layout.endpoints              = {video_r, audio_r, condition_t, audio_condition_t};
 
         int64_t run_start = 0;
         int current_tag   = text_tags.empty() ? 1 : text_tags[0];

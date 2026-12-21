@@ -83,12 +83,12 @@ namespace sd {
         return AllocStatus::Success;
     }
 
-    AllocStatus SegmentWeightPipeline::segment_start(size_t segment_index, const std::function<AllocStatus()>& ensure_capacity) {
+    AllocStatus SegmentWeightPipeline::segment_start(size_t segment_index, const std::function<AllocStatus()>& ensure_capacity, bool prefetch_upload) {
         GGML_ASSERT(pinned_params_.empty());
         auto manager = residency_manager_.lock();
         auto* loader = manager ? &manager->residency().prefetch() : nullptr;
         if (loader)
-            loader->enter(owner_id_, segment_index);
+            loader->enter(owner_id_, segment_index, prefetch_upload ? compute_backend_ : nullptr);
         struct ActiveSegment {
             weights::SegmentPrefetch* loader;
             uintptr_t owner;
@@ -104,7 +104,7 @@ namespace sd {
         if (manager == nullptr) {
             return segment_params_[segment_index].empty() ? AllocStatus::Success : AllocStatus::Failed;
         }
-        const auto status = manager->residency().prepare(segment_params_[segment_index]);
+        const auto status = manager->residency().prepare(segment_params_[segment_index], prefetch_upload);
         if (status == AllocStatus::Success) {
             pinned_params_ = segment_params_[segment_index];
         }

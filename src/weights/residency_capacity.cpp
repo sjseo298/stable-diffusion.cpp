@@ -29,7 +29,7 @@ namespace sd::weights {
             trim_buffer_pool(request, required_params);
             return inspect_compute_backend_capacity(request, required_params, DeviceMemoryCheck::Inspect);
         };
-        const auto initial = capacity();
+        auto initial = capacity();
         if (!initial.valid) {
             return AllocStatus::Failed;
         }
@@ -37,18 +37,38 @@ namespace sd::weights {
             return AllocStatus::Success;
         }
         while (prefetcher_.revoke_device(request.compute_backend)) {
-            if (capacity().fits())
+            initial = capacity();
+            if (initial.fits())
                 return AllocStatus::Success;
         }
         // Weight copies go first: a copy demoted once is cheap to drop later, while compute
         // buffers are reused by every graph.
-        const auto candidates  = plan_reclaim(request, required_params, preferred_eviction_order, protected_params);
+        const auto candidates = plan_reclaim(request, required_params, preferred_eviction_order, protected_params);
         auto protected_weights = protected_params;
         protected_weights.insert(protected_weights.end(), required_params.begin(), required_params.end());
+        const bool track_release = initial.pools.size() == 1 && initial.pools.front().accounted &&
+                                   sd_backend_is(request.compute_backend, "Vulkan") &&
+                                   ggml_backend_dev_type(initial.pools.front().device) == GGML_BACKEND_DEVICE_TYPE_GPU;
         for (const auto& block : candidates) {
-            if (evict_compute_backend_block(block, prefetch_buffer, &protected_weights) && capacity().fits(true)) {
+            if (!evict_compute_backend_block(block, prefetch_buffer, &protected_weights))
+                continue;
+            const auto current = capacity();
+            if (current.fits(true))
                 return AllocStatus::Success;
-            }
+            // Vulkan heap usage can lag frees by several submissions. Estimate from
+            // the pre-eviction snapshot only, so a reported free is never counted twice.
+            if (!track_release || !current.fits_budget() || current.pools.size() != 1)
+                continue;
+            const auto& before = initial.pools.front();
+            const auto& after  = current.pools.front();
+            if (before.device != after.device || before.resident <= after.resident || !before.total_bytes ||
+                before.free_bytes > before.total_bytes || (prefetch_buffer && prefetch_buffer->buffer))
+                continue;
+            const size_t released = before.resident - after.resident;
+            const size_t cached   = after.cached_bytes - std::min(before.cached_bytes, after.cached_bytes);
+            const size_t deficit  = current.required_device_bytes - std::min(current.required_device_bytes, initial.available_device_bytes);
+            if (cached < released && deficit <= released - cached)
+                return AllocStatus::Success;
         }
         if (auto runtime = runtime_memory_.lock();
             runtime && runtime->release_idle_workspaces(request.owner_id, [&] { return capacity().fits(true); })) {
@@ -58,7 +78,10 @@ namespace sd::weights {
         if (available.fits(true)) {
             return AllocStatus::Success;
         }
-        if (sd_backend_is(request.compute_backend, "Vulkan") && available.fits_budget()) {
+        // A speculative handoff can still be waiting on the previous segment.
+        // Draining the queue here would stall submission of the current segment.
+        const bool busy_handoff = prefetch_buffer && prefetch_buffer->last_use;
+        if (!busy_handoff && sd_backend_is(request.compute_backend, "Vulkan") && available.fits_budget()) {
             ggml_backend_synchronize(request.compute_backend);
             sd_backend_clear_buffer_cache(request.compute_backend);
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
@@ -173,40 +196,15 @@ namespace sd::weights {
         }
         for (const auto& block : store_.compute_blocks())
             add_buffer(block->buffer);
-        add(prefetcher_.reservations().host_bytes());
+        add(prefetcher_.reservations().committed_host_bytes());
         return bytes;
     }
 
     bool Residency::fits_host_capacity(size_t pending, bool weight_allocation, size_t pending_device_commit, size_t& available) const {
-        constexpr size_t headroom = 1024ULL * 1024 * 1024;
         const size_t resident     = max_ram_bytes_ ? host_weight_bytes() : 0;
         available                 = weight_allocation && max_ram_bytes_ ? max_ram_bytes_ - std::min(max_ram_bytes_, resident) : SIZE_MAX;
-        // Read reservations start only on this thread, while reader threads release them after
-        // touching their pages. Sampling them before free RAM can count a read twice, never zero times.
-        const auto pending_read   = prefetcher_.reservations().pending_read_bytes();
-        const auto memory         = available_host_memory();
-        const int64_t free_ram    = memory.available_bytes();
-        if (free_ram >= 0) {
-            const auto free_bytes = static_cast<uint64_t>(free_ram);
-            const size_t reserved = headroom + std::min(pending_read, SIZE_MAX - headroom);
-            available             = static_cast<size_t>(std::min<uint64_t>(
-                available, free_bytes > reserved ? free_bytes - reserved : 0));
-            if (free_bytes < reserved)
-                return false;
-        }
-        if (pending_device_commit > 0) {
-            const int64_t free_commit = memory.commit_bytes;
-            if (free_commit >= 0) {
-                const auto free_bytes = static_cast<uint64_t>(free_commit);
-                const auto reserve    = pending_device_commit + std::min(headroom, SIZE_MAX - pending_device_commit);
-                if (free_bytes < reserve) {
-                    available = 0;
-                    return false;
-                }
-                available = std::min(available, static_cast<size_t>(free_bytes - reserve));
-            }
-        }
-        return pending <= available && (!max_ram_bytes_ || resident <= max_ram_bytes_);
+        return prefetcher_.reservations().fits_system(pending, pending_device_commit, available) &&
+               (!max_ram_bytes_ || resident <= max_ram_bytes_);
     }
 
     bool Residency::ensure_host_capacity(size_t pending, const std::vector<TensorState*>& required_states, bool weight_allocation, size_t pending_device_commit, HostCapacityPolicy policy, const PriorityLimit* limit) {
@@ -225,9 +223,12 @@ namespace sd::weights {
         }
 
         if (!weight_allocation || !max_ram_bytes_ || pending <= max_ram_bytes_) {
-            std::unordered_set<TensorState*> protected_states(required_states.begin(), required_states.end());
-            protect_prefetched_states(protected_states);
-            while (evict_host_weight_block(protected_states, limit) ||
+            Request request;
+            request.tier           = Tier::Host;
+            request.priority_limit = limit;
+            for (auto* state : required_states)
+                request.protected_weights.insert(reinterpret_cast<WeightId>(state));
+            while (evict_host_weight_block(request) ||
                    (!optional && evict_idle_resource_ && evict_idle_resource_())) {
                 if (fits())
                     return true;
@@ -537,8 +538,16 @@ namespace sd::weights {
             item.pool_accounted     = sd_backend_get_buffer_cache_memory(device, item.free_bytes, item.total_bytes, item.pool_bytes);
             if (demand.reclaim && item.pool_bytes > 0)
                 ggml_backend_dev_memory(device, &item.free_without_pool, &item.total_without_pool);
-            item.vulkan     = sd_backend_is(backend, "Vulkan");
-            item.integrated = ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+            const auto device_type = ggml_backend_dev_type(device);
+            item.vulkan            = sd_backend_is(backend, "Vulkan");
+            item.integrated        = device_type == GGML_BACKEND_DEVICE_TYPE_IGPU;
+#if defined(__linux__)
+            // RADV can still have the previous block in flight when its replacement
+            // is allocated. Leave room for that block on cards with at least 6 GiB.
+            if (backend == request.compute_backend && item.total_bytes >= 6ULL * 1024 * 1024 * 1024 &&
+                item.vulkan && device_type == GGML_BACKEND_DEVICE_TYPE_GPU && sd_backend_is_amd_vulkan(device))
+                demand.safety_margin = MAX_WEIGHT_BLOCK_BYTES;
+#endif
             snapshots.push_back(item);
         };
         // GGML exposes only the split buffer's total size, so charge it on each participant.

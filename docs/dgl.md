@@ -115,7 +115,8 @@ fn main() {
 - `fold(items, initial, process = function, other_parameter = value)` passes
   the previous result and the current item as the first two parameters. The
   function must return the same type and fields as `initial`. An empty typed
-  list returns `initial`.
+  list returns `initial`. `map` and `fold` also accept an empty `[]` literal,
+  such as an empty `var` list; the callback is still checked for its result type.
 - `items[index]` selects a list element; `items[start:end]` selects a list slice.
   `tensor::to_list(tensor::arange(seed, seed + count))` supplies consecutive
   integer seeds to `map`. The range end is exclusive.
@@ -247,7 +248,8 @@ A `# model-source:` comment in the script header records a model file's local
 double-quoted strings with DGL escapes and separate fields with commas. The
 optional `sha256` field is an unquoted 64-digit hexadecimal SHA-256 digest.
 
-Declarations with a digest can be used for automatic downloads. See the
+Declarations with a digest can be downloaded automatically or from the
+download button in the server's DGL editor. See the
 [SD 1.5 example](../dgl-templates/sd/sd1-5-txt2img.dgl),
 [CLI usage](../examples/cli/README.md#automatic-dgl-model-downloads), and
 [server setup](../examples/server/README.md#dgl-model-downloads).
@@ -371,7 +373,16 @@ use `items[-count:]`. This clips to the whole list when `count` exceeds its leng
 Use `items[:0]` for an empty slice. Empty `map` results retain the callback's
 inferred return type for that call, such as `list<int>` or `list<tensor>`.
 `list::replace` remains the functional update operation; `map` and `fold`
-continue to iterate lists only.
+continue to iterate lists only. `list::concat(first, second)` joins two lists
+with the same element type; integer and floating-point lists join as numbers.
+Dictionaries in the result expose only the fields both lists share, while each
+item keeps all of its own fields. Choose optional items with a conditional and
+an empty slice, then concatenate:
+
+```dgl
+audio_blocks = if use_audio { [{kind = "audio", audio = 0}] } else { [{kind = "audio", audio = 0}][:0] }
+blocks = list::concat([{kind = "image", video = 0}], audio_blocks)
+```
 
 Axes follow DGL shape order: axis 0 is the lowest, contiguous dimension.
 Integer indices remove their axis; slices keep it. Omitted trailing axes are
@@ -511,13 +522,21 @@ write computed expressions in function bodies.
 
 ### Tensor files
 
-Use `tensor::save` to write a tensor from any step to a NumPy `.npy` file.
-The former top-level names `load_tensor` and `save_tensor` have been removed;
-use `tensor::load` and `tensor::save`, with the same parameters and behavior.
-Saving functions take the output path first, followed by the data to write.
-Saving functions have no return value. Call them as standalone statements;
-return tensors or media separately when they should appear in the result.
-`tensor::load` reads the same format, including files exported by `--tensor`.
+`tensor::load` reads a NumPy `.npy` file (including files exported by
+`--tensor`) or one tensor from a `.safetensors` file. For safetensors, pass
+the exact tensor key as `name`. You can omit it when the file contains only
+one tensor. Metadata does not count as a tensor. Omit `name` for NumPy files.
+
+```dgl
+# version: 0.0.0
+
+fn main() {
+    return tensor::load("marigold_v2_albedo_conditioning.safetensors", name = "conditioning")
+}
+```
+
+`tensor::save` writes a NumPy `.npy` file and returns the saved path.
+The former top-level names `load_tensor` and `save_tensor` have been removed.
 
 ```dgl
 # version: 0.0.0
@@ -529,9 +548,11 @@ fn main() {
 }
 ```
 
-`tensor::load` supports `u8`, `i32`, `i64`, `f32` and `f64` tensors up to rank 8
-and 256 MiB. The NumPy shape is the reverse of the DGL shape, so a DGL
-image shaped `[3, width, height]` appears as `(height, width, 3)` in NumPy.
+Both formats preserve `u8`, `i32`, `i64`, `f32` and `f64`. Safetensors
+`F16` and `BF16` values are converted to `f32` on load. The loaded tensor
+can have up to 8 dimensions and occupy up to 1 GiB after conversion.
+The file shape is the reverse of the DGL shape, so a conditioning tensor
+stored as `[1, tokens, 3584]` has DGL shape `[3584, tokens, 1]`.
 
 ## Independent generation components
 
@@ -558,8 +579,10 @@ a separate file. `path` selects the main text encoder weights; use `clip_l_path`
 Component loaders accept `backend`, `params_backend`,
 `wtype`, `tensor_type_rules`, `split_mode`, `attn_type` and `conv_direct_mode`.
 Pass one setting per loader parameter. `attn_type` accepts `"auto"`, `"flash"`,
-`"sage"`, `"int8"` (alias `"i8"`), `"sol"`, `"spark"`, or `"off"`. `"sage"` and `"int8"`
-select CUDA quantized attention in DiT and AnimateDiff models. `"sol"` selects
+`"sage"`, `"sage1"`, `"sage2"`, `"sage2++"`, `"sage3"`, `"int8"` (alias `"i8"`),
+`"sol"`, `"spark"`, or `"off"`. In DiT and AnimateDiff models, `"sage"` selects
+the highest supported [SageAttention version](guides/sage_attention.md).
+A versioned value requires that kernel. `"int8"` selects all-INT8 attention. `"sol"` selects
 [Sol-Attn](guides/backend.md#attention-type---attn-type) for compatible diffusion
 layers. `"spark"` selects [Spark-Attn](guides/performance.md#spark-attn).
 Both fall back to flash attention elsewhere. Other
@@ -567,7 +590,7 @@ component loaders use their fallback attention mode. `conv_direct_mode` accepts
 `"auto"`, `"on"` or `"off"`. The former `flash_attn_mode` (`"auto"`, `"on"`, `"off"`)
 and `sage_attn` parameters remain as aliases; they are used when `attn_type` is
 `"auto"`, and each one that conflicts with a non-auto `attn_type` is an error;
-`flash_attn_mode = "on"` agrees with `"sage"`, `"int8"`, `"sol"`, and `"spark"`. Alongside
+`flash_attn_mode = "on"` agrees with all SageAttention modes, `"int8"`, `"sol"`, and `"spark"`. Alongside
 these settings, `flash_attn_mode` selects attention for non-diffusion components.
 These options apply only to the model returned by that loader. For example:
 
@@ -620,6 +643,21 @@ detail = load_lora("detail.safetensors")
 draft = apply_lora(base, style, weight = 0.8, mode = "merge")
 refine = apply_lora(draft, detail, weight = 0.4)
 ```
+
+For a list of adapters, such as one chosen in a script form, `load_loras`
+loads every path in a list and `apply_loras` applies them in order with one
+weight per adapter. Pass `var` lists or list literals; an empty list returns
+the model unchanged.
+
+```dgl
+loras = load_loras(lora_paths)
+model = apply_loras(base_model, loras, weights = lora_strengths)
+text = apply_loras(base_text, loras, weights = lora_strengths, require_match = false)
+```
+
+A LoRA with no parameters for the model is an error. Pass
+`require_match = false` to skip such LoRAs instead, as for a text encoder that
+many UNet LoRAs leave untouched.
 
 The optional `mode` applies to the entire returned combination. Omitting it
 inherits the input model's mode. The same adapter handle can be used on any
@@ -1129,7 +1167,8 @@ supported by stb_image. Builds with `SD_WEBP=ON` also read WebP images.
 Grayscale with alpha is decoded as RGBA. Set `channels` to 1, 3 or 4 to
 request an output layout. `strict_channels=true` rejects a source with fewer
 channels than explicitly requested. `image::save(path, image)` selects PNG,
-JPEG or WebP from the filename extension.
+JPEG or WebP from the filename extension. In `image::save` and `image::encode`,
+`quality` applies to JPEG and WebP; WebP at `quality=100` is encoded losslessly.
 
 #### Numbered output paths
 
@@ -1595,7 +1634,7 @@ fn main() {
   The SeFi solver uses Euler and accepts repeated sigma values in either
   schedule. It shares mask, finish, cache and callback handling with `sample`.
   Slice out texture channels `[16, 144)` before converting them for the VAE.
-- [AnimateDiff](../dgl-templates/animatediff/animatediff-realisticvision-v6-txt2video-cpu-offload.dgl) loads a motion module with
+- [AnimateDiff](../dgl-templates/animatediff/animatediff-realisticvision-v6-txt2video.dgl) loads a motion module with
   `animatediff::load` and attaches it to a compatible SD 1.5 UNet with
   `animatediff::apply`. The frame count comes from the batch axis of the UNet
   latent. [Wan I2V](../dgl-templates/wan/wan2-1-i2v-14b.dgl),
